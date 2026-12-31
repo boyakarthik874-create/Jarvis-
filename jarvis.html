@@ -1932,7 +1932,8 @@
       });
 
       el("testVoiceBtn").addEventListener("click", () => {
-        if (!("speechSynthesis" in window)) {
+        const hasAndroidTTS = !!(window.JarvisAndroid && typeof window.JarvisAndroid.speak === "function");
+        if (!hasAndroidTTS && !("speechSynthesis" in window)) {
           showToast("Speech synthesis not supported in this browser");
           return;
         }
