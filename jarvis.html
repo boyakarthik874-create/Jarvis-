@@ -299,7 +299,7 @@
       <div class="flex items-center justify-between mb-3">
         <div>
           <h2 class="text-sm font-bold tracking-[0.2em] accent-text mono">ALL J.A.R.V.I.S. COMMANDS</h2>
-          <p class="text-[10px] mono dim-text mt-0.5">Click any command to execute • <span class="text-red-400">OVERRIDE LOCKED</span></p>
+          <p class="text-[10px] mono dim-text mt-0.5">Click any command to execute • <span class="accent-text">OVERRIDE UNLOCKED</span></p>
         </div>
         <button id="closeCmdModal" class="mode-btn rounded-md px-2.5 py-1 text-[10px] mono">CLOSE</button>
       </div>
@@ -754,7 +754,24 @@
       }
 
       function speak(text) {
-        if (!state.voice || !("speechSynthesis" in window)) return;
+        if (!state.voice) return;
+        // Native Android TextToSpeech bridge (fixes silent WebView on Android!)
+        if (window.JarvisAndroid && typeof window.JarvisAndroid.speak === "function") {
+          try {
+            state.speaking = true;
+            el("coreSubText").textContent = "SPEAKING...";
+            el("coreStatusLabel").textContent = "VOCALIZING";
+            window.JarvisAndroid.speak(String(text), Number(state.voiceRate || 1.0), Number(state.voicePitch || 0.92));
+            const estMs = Math.min(9000, Math.max(1200, String(text).length * 65));
+            setTimeout(() => {
+              state.speaking = false;
+              el("coreSubText").textContent = "TAP CORE";
+              el("coreStatusLabel").textContent = state.mode.toUpperCase();
+            }, estMs);
+            return;
+          } catch (e) {}
+        }
+        if (!("speechSynthesis" in window)) return;
         try {
           window.speechSynthesis.cancel();
           const utter = new SpeechSynthesisUtterance(text);
@@ -998,9 +1015,10 @@
         { group: "Subsystems", cmds: ["All systems on", "All systems off", "Turn off shields", "Turn on shields", "Turn off repulsors", "Turn on repulsors", "Turn off flight", "Turn on targeting"] },
         { group: "Directives (Tasks)", cmds: ["Add task Check armor plating", "List tasks", "Complete task 1", "Delete task 1", "Clear completed tasks"] },
         { group: "Phone & Comms", cmds: ["Call Pepper", "Call Rhodey", "Simulate incoming call", "Answer the phone", "Decline call", "Hang up"] },
+        { group: "Apps & Play Store", cmds: ["Install WhatsApp", "Install Instagram", "Install Spotify", "Open YouTube", "Open Play Store"] },
         { group: "Timers & Audio", cmds: ["Set timer 15s", "Set timer 2m", "Stop timer", "Mute voice", "Unmute voice", "Mute sfx", "Unmute sfx"] },
         { group: "Utilities & Info", cmds: ["Suit status", "Time and date", "Calculate 256*12", "Convert 100 km to mi", "Convert 30 c to f", "Flip a coin", "Roll a dice", "Tell me a joke", "Stark quote", "Clear log"] },
-        { group: "Restricted", cmds: ["System override (LOCKED)"] }
+        { group: "Override", cmds: ["System override"] }
       ];
 
       function playRingPulse() {
@@ -1235,19 +1253,23 @@
         addTelemetry(`CMD: "${input.slice(0, 42)}"`);
         el("latencyVal").textContent = `${Math.floor(2 + Math.random() * 6)}ms`;
 
-        // STRICT OVERRIDE LOCKOUT
+        // UNLOCKED MANUAL OVERRIDE PROTOCOL
         if (/\boverride\b|\bover-ride\b|\boveride\b/i.test(low)) {
-          playTone("alert");
-          addTelemetry("DENIED: Override protocol is locked");
-          showToast("ACCESS DENIED — OVERRIDE DISABLED");
-          reply("I'm sorry, sir, but override commands are permanently locked out. My core safety protocols do not permit manual overrides.");
+          setMode("combat");
+          state.overdrive = 150;
+          setAllSubsystems(true);
+          pulseBoost = 1.6;
+          playTone("powerup");
+          addTelemetry("AUTHORIZED: Manual override engaged (150%)");
+          showToast("OVERRIDE AUTHORIZED — ALL SYSTEMS MAX");
+          reply("Manual override authorized, sir. Safety limiters disengaged, all subsystems online, and arc reactor pushed to 150% maximum output.");
           return;
         }
 
         // Help / List commands
         if (low === "help" || low.includes("all commands") || low.includes("list commands") || low.includes("what can you do")) {
           openCmdModal();
-          reply("I've opened my full command directory for you, sir. Every protocol is available except override, which remains locked.");
+          reply("I've opened my full command directory for you, sir. Every protocol—including manual override—is now unlocked.");
           return;
         }
 
@@ -1295,9 +1317,53 @@
           return;
         }
 
+        // Apps & Play Store commands
+        const installMatch = input.match(/^(?:install|download|get)\s+(?:app\s+)?(.+?)(?:\s+(?:from|on)\s+(?:the\s+)?play\s*store)?$/i);
+        if (installMatch) {
+          const appName = installMatch[1].trim();
+          const url = `https://play.google.com/store/search?q=${encodeURIComponent(appName)}&c=apps`;
+          if (window.JarvisAndroid && typeof window.JarvisAndroid.openPlayStore === "function") {
+            try { window.JarvisAndroid.openPlayStore(appName); } catch (e) {}
+          } else {
+            try { window.open(url, "_blank", "noopener"); } catch (e) {}
+          }
+          addTelemetry(`Play Store search: ${appName}`);
+          reply(`Opening Google Play Store for ${appName}, sir. Tap Install on the Play Store screen to complete setup.`);
+          return;
+        }
+        const openAppMatch = input.match(/^open\s+(?:app\s+)?(.+)$/i);
+        if (openAppMatch) {
+          const appName = openAppMatch[1].trim();
+          if (/play\s*store/i.test(appName)) {
+            if (window.JarvisAndroid && typeof window.JarvisAndroid.openPlayStore === "function") {
+              try { window.JarvisAndroid.openPlayStore(""); } catch (e) {}
+            } else {
+              try { window.open("https://play.google.com/store/apps", "_blank", "noopener"); } catch (e) {}
+            }
+            addTelemetry("Opened Google Play Store");
+            reply("Opening Google Play Store, sir.");
+            return;
+          }
+          if (window.JarvisAndroid && typeof window.JarvisAndroid.openInstalledApp === "function") {
+            try {
+              const opened = window.JarvisAndroid.openInstalledApp(appName);
+              if (opened) {
+                addTelemetry(`Launched app: ${appName}`);
+                reply(`Opening ${appName}, sir.`);
+                return;
+              }
+            } catch (e) {}
+          }
+          const url = `https://play.google.com/store/search?q=${encodeURIComponent(appName)}&c=apps`;
+          try { window.open(url, "_blank", "noopener"); } catch (e) {}
+          addTelemetry(`App lookup: ${appName}`);
+          reply(`Searching for ${appName} in Google Play Store, sir.`);
+          return;
+        }
+
         // Voice / Audio commands
         if (low.includes("stop talking") || low.includes("be quiet") || low.includes("silence voice")) {
-          if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+          if (window.JarvisAndroid && typeof window.JarvisAndroid.stopSpeaking === "function") { try { window.JarvisAndroid.stopSpeaking(); } catch (e) {} } if ("speechSynthesis" in window) window.speechSynthesis.cancel();
           state.speaking = false;
           addChat("jarvis", "Speech paused, sir.");
           return;
@@ -1306,7 +1372,7 @@
           state.voice = false;
           syncVoiceUI();
           saveState();
-          if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+          if (window.JarvisAndroid && typeof window.JarvisAndroid.stopSpeaking === "function") { try { window.JarvisAndroid.stopSpeaking(); } catch (e) {} } if ("speechSynthesis" in window) window.speechSynthesis.cancel();
           addChat("jarvis", "Voice output muted. Text console remains active.");
           return;
         }
@@ -1633,7 +1699,7 @@
         }
 
         // Fallback helpful response
-        reply(`Command received: "${input}". Type "help" or click CMDS in the top bar to see every available command (except override, which is locked).`);
+        reply(`Command received: "${input}". Type "help" or click CMDS in the top bar to see every available command (including System Override).`);
       }
 
       // ---------- ARC REACTOR CANVAS ----------
